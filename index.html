@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Gesture Particle System - Small Camera Overlay</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000000; font-family: sans-serif; color: white; }
+        
+        /* Video diatur menjadi kotak kecil di pojok bawah */
+        #input_video { 
+            position: fixed; 
+            bottom: 20px; 
+            right: 20px; 
+            width: 240px; /* Ukuran kotak kecil */
+            height: 135px; 
+            object-fit: cover; 
+            transform: scaleX(-1); 
+            z-index: 100;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-radius: 12px;
+            display: block !important;
+            box-shadow: 0 0 15px rgba(0,0,0,0.5);
+        }
+
+        /* Background murni hitam agar neon lebih menonjol */
+        .video-overlay { 
+            position: fixed; 
+            top: 0; 
+            left: 0; 
+            width: 100vw; 
+            height: 100vh; 
+            background: #000000; 
+            z-index: -1; 
+            pointer-events: none; 
+        }
+
+        canvas { 
+            display: block; 
+            position: relative; 
+            z-index: 10; 
+            pointer-events: none; 
+        }
+    </style>
+</head>
+<body>
+
+    <video id="input_video" autoplay playsinline></video>
+    <div class="video-overlay"></div>
+
+    <script>
+        let scene, camera, renderer, particles, particleCount = 80000; 
+        let composer; 
+        let positions, colors, targetPositions, randomPositions;
+        let targetRotationX = 0, targetRotationY = 0;
+        let explosionFactor = 0; 
+        let currentActiveShape = '';
+        const shapes = ['birthday', 'saturn', 'heart', 'health'];
+
+        function createGlowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            grad.addColorStop(0.2, 'rgba(255, 255, 255, 0.8)');
+            grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.2)');
+            grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 64, 64);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 22;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            const renderScene = new THREE.RenderPass(scene, camera);
+            // Tetap menggunakan pendaran neon yang kuat
+            const bloomPass = new THREE.UnrealBloomPass(
+                new THREE.Vector2(window.innerWidth, window.innerHeight),
+                1.1, 
+                0.4, 
+                0.15 
+            );
+            
+            composer = new THREE.EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            const geo = new THREE.BufferGeometry();
+            positions = new Float32Array(particleCount * 3);
+            colors = new Float32Array(particleCount * 3);
+            targetPositions = new Float32Array(particleCount * 3);
+            randomPositions = new Float32Array(particleCount * 3);
+
+            for (let i = 0; i < particleCount; i++) {
+                randomPositions[i*3] = (Math.random()-0.5)*80;
+                randomPositions[i*3+1] = (Math.random()-0.5)*80;
+                randomPositions[i*3+2] = (Math.random()-0.5)*80;
+                positions[i*3] = randomPositions[i*3];
+                positions[i*3+1] = randomPositions[i*3+1];
+                positions[i*3+2] = randomPositions[i*3+2];
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const mat = new THREE.PointsMaterial({
+                size: 0.13, 
+                map: createGlowTexture(),
+                vertexColors: true,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                opacity: 0.95
+            });
+
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+            setShape('health');
+            animate();
+        }
+
+        function generate3DTextData(lines, fontSize = 120, scale = 0.03, strokeWidth = 2) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 1200; canvas.height = 700; 
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, 1200, 700);
+            
+            ctx.fillStyle = 'white';
+            ctx.strokeStyle = 'white';
+            ctx.lineWidth = strokeWidth; 
+            ctx.font = `900 ${fontSize}px "Arial Black", Gadget, sans-serif`; 
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            
+            lines.forEach((line, index) => {
+                const yPos = 350 + (index - (lines.length - 1) / 2) * (fontSize * 1.25);
+                ctx.fillText(line, 600, yPos);
+                ctx.strokeText(line, 600, yPos); 
+            });
+            
+            const data = ctx.getImageData(0, 0, 1200, 700).data;
+            const surfacePts = [];
+            for (let y = 0; y < 700; y += 2) {
+                for (let x = 0; x < 1200; x += 2) {
+                    if (data[(y * 1200 + x) * 4] > 120) {
+                        surfacePts.push({ x: (x - 600) * scale, y: (350 - y) * scale });
+                    }
+                }
+            }
+            
+            const depth = scale * 30; 
+            for (let i = 0; i < particleCount; i++) {
+                const p = surfacePts[i % surfacePts.length];
+                targetPositions[i*3] = p.x;
+                targetPositions[i*3+1] = p.y;
+                targetPositions[i*3+2] = (Math.random() - 0.5) * depth;
+            }
+        }
+
+        function generateSaturnData() {
+            for (let i = 0; i < particleCount; i++) {
+                if (i < particleCount * 0.45) {
+                    const r = 4.0 * Math.pow(Math.random(), 0.5);
+                    const t = Math.random() * Math.PI * 2;
+                    const p = Math.acos((Math.random() * 2) - 1);
+                    targetPositions[i*3] = r * Math.sin(p) * Math.cos(t);
+                    targetPositions[i*3+1] = r * Math.sin(p) * Math.sin(t);
+                    targetPositions[i*3+2] = r * Math.cos(p);
+                } else {
+                    const a = Math.random() * Math.PI * 2;
+                    const r = 5.8 + Math.random() * 3.7;
+                    targetPositions[i*3] = Math.cos(a) * r;
+                    targetPositions[i*3+1] = (Math.random() - 0.5) * 0.4;
+                    targetPositions[i*3+2] = Math.sin(a) * r;
+                }
+            }
+        }
+
+        function generateHeartData() {
+            for (let i = 0; i < particleCount; i++) {
+                let x, y, z, f = false;
+                while(!f) {
+                    x=(Math.random()-0.5)*3.8; y=(Math.random()-0.5)*3.8; z=(Math.random()-0.5)*3.8;
+                    let a = x*x + 2.25*y*y + z*z - 1;
+                    if (a*a*a - x*x*z*z*z - 0.11*y*y*z*z*z <= 0) f = true;
+                }
+                targetPositions[i*3] = x*4.8; targetPositions[i*3+1] = z*4.8; targetPositions[i*3+2] = y*4.8;
+            }
+        }
+
+        function setShape(s) {
+            if (currentActiveShape === s) return;
+            currentActiveShape = s;
+            if (s === 'birthday') generate3DTextData(["HBD TIWI"], 140, 0.038, 3);
+            if (s === 'saturn') generateSaturnData();
+            if (s === 'heart') generateHeartData();
+            if (s === 'health') generate3DTextData(["SEHAT SELALU", "YA"], 110, 0.026, 4);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const pos = particles.geometry.attributes.position;
+            const col = particles.geometry.attributes.color;
+            const time = Date.now() * 0.001;
+
+            particles.rotation.y += (targetRotationY - particles.rotation.y) * 0.15;
+            particles.rotation.x += (targetRotationX - particles.rotation.x) * 0.15;
+
+            const lerpSpeed = 0.12; 
+
+            for (let i = 0; i < particleCount; i++) {
+                const i3 = i * 3;
+                const floatY = Math.sin(time * 2.2 + i * 0.01) * 0.15 * (1 - explosionFactor);
+                
+                const driftX = Math.sin(time * 0.5 + i) * 2.8 * explosionFactor;
+                const driftY = Math.cos(time * 0.6 + i) * 2.8 * explosionFactor;
+                const driftZ = Math.sin(time * 0.4 + i * 0.5) * 2.8 * explosionFactor;
+
+                let tx = targetPositions[i3] + (randomPositions[i3] * explosionFactor) + driftX;
+                let ty = targetPositions[i3+1] + (randomPositions[i3+1] * explosionFactor) + driftY + floatY;
+                let tz = targetPositions[i3+2] + (randomPositions[i3+2] * explosionFactor) + driftZ;
+
+                pos.array[i3] += (tx - pos.array[i3]) * lerpSpeed;
+                pos.array[i3+1] += (ty - pos.array[i3+1]) * lerpSpeed;
+                pos.array[i3+2] += (tz - pos.array[i3+2]) * lerpSpeed;
+
+                if (explosionFactor > 0.15) {
+                    const h = (time * 0.15 + i * 0.00001) % 1;
+                    const c = new THREE.Color().setHSL(h, 0.9, 0.5); 
+                    col.array[i3] = c.r; col.array[i3+1] = c.g; col.array[i3+2] = c.b;
+                } else {
+                    if (currentActiveShape === 'health') {
+                        col.array[i3] = 1.0; col.array[i3+1] = 0.9; col.array[i3+2] = 0.1;
+                    } else if (currentActiveShape === 'heart') {
+                        col.array[i3] = 1.0; col.array[i3+1] = 0.1; col.array[i3+2] = 0.25;
+                    } else if (currentActiveShape === 'birthday') {
+                        col.array[i3] = 1.0; col.array[i3+1] = 0.3; col.array[i3+2] = 0.9;
+                    } else if (currentActiveShape === 'saturn') {
+                        if (i < particleCount * 0.45) {
+                            col.array[i3] = 0.4; col.array[i3+1] = 0.8; col.array[i3+2] = 1.0;
+                        } else {
+                            col.array[i3] = 0.95; col.array[i3+1] = 0.95; col.array[i3+2] = 0.95;
+                        }
+                    }
+                }
+            }
+            pos.needsUpdate = true;
+            col.needsUpdate = true;
+            composer.render();
+        }
+
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+        
+        hands.onResults((res) => {
+            if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+                const h = res.multiHandLandmarks[0];
+                targetRotationY = -(h[0].x - 0.5) * 3.5; 
+                targetRotationX = (h[0].y - 0.5) * 3.5;
+
+                let f = 0;
+                if (h[8].y < h[6].y) f++;
+                if (h[12].y < h[10].y) f++;
+                if (h[16].y < h[14].y) f++;
+                if (h[20].y < h[18].y) f++;
+                const distThumb = Math.hypot(h[4].x - h[17].x, h[4].y - h[17].y);
+                if (distThumb > 0.25) f++;
+
+                if (f >= 5) {
+                    explosionFactor = Math.min(1.0, explosionFactor + 0.08);
+                } else if (f >= 1 && f <= 4) {
+                    explosionFactor = Math.max(0, explosionFactor - 0.18); 
+                    setShape(shapes[f-1]);
+                } else {
+                    explosionFactor = Math.max(0, explosionFactor - 0.1);
+                }
+            } else {
+                explosionFactor *= 0.95;
+            }
+        });
+
+        const video = document.getElementById('input_video');
+        new Camera(video, {
+            onFrame: async () => { await hands.send({ image: video }); },
+            width: 1280, height: 720
+        }).start();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+        window.onload = initThree;
+    </script>
+</body>
+</html>
